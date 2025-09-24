@@ -175,3 +175,132 @@
         (try! (check-initialized))
         (asserts! (>= amount (var-get minimum-deposit)) err-below-minimum)
         (asserts! (> amount u0) err-zero-amount)
+
+        ;; Execute secure STX transfer to protocol treasury
+        (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
+        
+        ;; Register deposit with anti-manipulation time-lock
+        (map-set deposits tx-sender {
+            amount: amount,
+            lock-until: (+ stacks-block-height (var-get lock-period)),
+            last-reward-block: stacks-block-height
+        })
+        
+        ;; Issue governance tokens proportional to stake
+        (mint-tokens tx-sender amount)
+    )
+)
+
+;; Exit Mechanism - Withdraw from BitUnion Treasury
+;; Burns governance tokens and returns STX after security lock period
+;; Parameters:
+;;   - amount: STX withdrawal amount in microSTX units
+;; Returns: (ok true) on successful withdrawal
+(define-public (withdraw (amount uint))
+    (begin
+        (try! (check-initialized))
+        (asserts! (> amount u0) err-zero-amount)
+
+        (let (
+            (deposit-info (unwrap! (map-get? deposits tx-sender) err-unauthorized))
+            (user-balance (unwrap! (get-balance tx-sender) err-unauthorized))
+        )
+            (asserts! (>= stacks-block-height (get lock-until deposit-info)) err-locked-period)
+            (asserts! (>= user-balance amount) err-insufficient-balance)
+            
+            ;; Execute token burn before STX release
+            (try! (burn-tokens tx-sender amount))
+            
+            ;; Return STX tokens to participant
+            (as-contract (stx-transfer? amount (as-contract tx-sender) tx-sender))
+        )
+    )
+)
+
+;; Investment Proposal Creation - Community-Driven Fund Allocation
+;; Initiates democratic governance process for treasury fund deployment
+;; Parameters:
+;;   - description: Comprehensive proposal description (max 256 characters)
+;;   - amount: STX allocation amount for investment
+;;   - target: Recipient address for approved funds
+;;   - duration: Community voting period in Stacks blocks
+;; Returns: (ok uint) containing new proposal identifier
+(define-public (create-proposal
+    (description (string-ascii 256))
+    (amount uint)
+    (target principal)
+    (duration uint)
+)
+    (begin
+        (try! (check-initialized))
+
+        ;; Comprehensive parameter validation
+        (asserts! (> (len description) u0) err-invalid-description)
+        (asserts! (> amount u0) err-zero-amount)
+        (asserts! (not (is-eq target (as-contract tx-sender))) err-invalid-target)
+        (asserts! (and (>= duration minimum-duration) (<= duration maximum-duration)) err-invalid-duration)
+        
+        (let (
+            (proposer-balance (unwrap! (map-get? balances tx-sender) err-unauthorized))
+            (proposal-id (+ (var-get proposal-count) u1))
+        )
+            (asserts! (> proposer-balance u0) err-unauthorized)
+            
+            ;; Register new investment proposal
+            (map-set proposals proposal-id {
+                proposer: tx-sender,
+                description: description,
+                amount: amount,
+                target: target,
+                expires-at: (+ stacks-block-height duration),
+                executed: false,
+                yes-votes: u0,
+                no-votes: u0
+            })
+            
+            (var-set proposal-count proposal-id)
+            (ok proposal-id)
+        )
+    )
+)
+
+;; Democratic Voting - Participate in Treasury Governance
+;; Casts weighted votes based on governance token holdings and stake duration
+;; Parameters:
+;;   - proposal-id: Target investment proposal identifier
+;;   - vote-for: Boolean flag (true=approve, false=reject)
+;; Returns: (ok true) upon successful vote registration
+(define-public (vote (proposal-id uint) (vote-for bool))
+    (begin
+        (try! (check-initialized))
+        (try! (validate-proposal-id proposal-id))
+
+        (let (
+            (proposal (unwrap! (map-get? proposals proposal-id) err-proposal-not-found))
+            (voter-power (calculate-voting-power tx-sender))
+        )
+            (asserts! (> voter-power u0) err-unauthorized)
+            (asserts! (< stacks-block-height (get expires-at proposal)) err-proposal-expired)
+            (asserts! (is-none (map-get? votes {proposal-id: proposal-id, voter: tx-sender})) err-already-voted)
+            
+            ;; Register vote in anti-double-voting system
+            (map-set votes {proposal-id: proposal-id, voter: tx-sender} vote-for)
+            
+            ;; Update weighted vote tallies based on governance power
+            (map-set proposals proposal-id 
+                (merge proposal 
+                    {
+                        yes-votes: (if vote-for 
+                            (+ (get yes-votes proposal) voter-power)
+                            (get yes-votes proposal)),
+                        no-votes: (if vote-for
+                            (get no-votes proposal)
+                            (+ (get no-votes proposal) voter-power))
+                    }
+                )
+            )
+            
+            (ok true)
+        )
+    )
+)
