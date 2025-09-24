@@ -304,3 +304,70 @@
         )
     )
 )
+
+;; Proposal Execution - Implement Community Investment Decisions
+;; Automatically executes approved proposals meeting consensus requirements
+;; Parameters:
+;;   - proposal-id: Approved proposal to execute
+;; Returns: (ok true) upon successful fund deployment
+(define-public (execute-proposal (proposal-id uint))
+    (begin
+        (try! (check-initialized))
+        (try! (validate-proposal-id proposal-id))
+
+        (let (
+            (proposal (unwrap! (map-get? proposals proposal-id) err-proposal-not-found))
+            (contract-balance (stx-get-balance (as-contract tx-sender)))
+        )
+            (asserts! (not (get executed proposal)) err-unauthorized)
+            (asserts! (>= stacks-block-height (get expires-at proposal)) err-proposal-expired)
+            (asserts! (> (get yes-votes proposal) (get no-votes proposal)) err-unauthorized)
+            (asserts! (>= contract-balance (get amount proposal)) err-insufficient-balance)
+            
+            ;; Execute approved community investment
+            (try! (as-contract (stx-transfer? (get amount proposal) (as-contract tx-sender) (get target proposal))))
+            
+            ;; Mark proposal as successfully executed
+            (map-set proposals proposal-id (merge proposal {executed: true}))
+            (ok true)
+        )
+    )
+)
+
+;; READ-ONLY QUERY INTERFACE
+
+;; Query Governance Token Balance
+;; Parameters: account - Principal address to query
+;; Returns: (ok uint) with current token balance
+(define-read-only (get-balance (account principal))
+    (ok (default-to u0 (map-get? balances account)))
+)
+
+;; Query Protocol Token Supply Statistics
+;; Returns: (ok uint) with total circulating governance tokens
+(define-read-only (get-total-supply)
+    (ok (var-get total-supply))
+)
+
+;; Query Investment Proposal Details
+;; Parameters: proposal-id - Proposal identifier to query
+;; Returns: (ok (optional {...})) with complete proposal information
+(define-read-only (get-proposal (proposal-id uint))
+    (ok (map-get? proposals proposal-id))
+)
+
+;; Query Participant Deposit Information
+;; Parameters: account - Principal address to query
+;; Returns: (ok (optional {...})) with deposit status and lock details
+(define-read-only (get-deposit-info (account principal))
+    (ok (map-get? deposits account))
+)
+
+;; Query Individual Vote Records
+;; Parameters:
+;;   - proposal-id: Target proposal identifier
+;;   - voter: Voting participant address
+;; Returns: (ok (optional bool)) with recorded vote decision
+(define-read-only (get-vote (proposal-id uint) (voter principal))
+    (ok (map-get? votes {proposal-id: proposal-id, voter: voter}))
+)
